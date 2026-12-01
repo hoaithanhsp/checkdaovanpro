@@ -8,9 +8,9 @@ import LoginPage from './components/LoginPage';
 import { SKKNInput, AnalysisResult, AnalysisStatus } from './types';
 import { analyzeSKKNWithGemini } from './services/geminiService';
 import { saveToHistory, HistoryItem } from './services/historyService';
-import { getLoggedInUser, logout, VIPAccount, isTrialAccount, saveLoginState } from './data/accounts';
+import { checkDaoVanAuthService, AuthSnapshot } from './services/checkDaoVanAuthService';
 import { useTheme } from './contexts/ThemeContext';
-import { ShieldCheck, BookOpen, History, Sun, Moon, GitCompare, LogOut, Save, FolderOpen } from 'lucide-react';
+import { ShieldCheck, BookOpen, History, Sun, Moon, GitCompare, LogOut, Save, FolderOpen, RefreshCw, User } from 'lucide-react';
 import { hasAnyKey, getSelectedModel, getDailyRequestCount } from './services/apiKeyService';
 
 // Session persistence keys
@@ -32,9 +32,10 @@ const App: React.FC = () => {
   const [showApiKeyModal, setShowApiKeyModal] = useState(false);
   const [showGuide, setShowGuide] = useState(false);
   const [hasApiKey, setHasApiKey] = useState(false);
-  const [isLoggedIn, setIsLoggedIn] = useState(false);
-  const [loggedInUser, setLoggedInUser] = useState<{ username: string; displayName: string } | null>(null);
-  const [isTrial, setIsTrial] = useState(false);
+  const [authSnap, setAuthSnap] = useState<AuthSnapshot>(() => checkDaoVanAuthService.getSnapshot());
+  const isLoggedIn = authSnap.unlocked;
+  const checkingAuth = !authSnap.ready;
+  const isTrial = false;
   const [showTrialExpiredModal, setShowTrialExpiredModal] = useState(false);
   const [progress, setProgress] = useState(0);
   const currentInputRef = useRef<SKKNInput | null>(null);
@@ -42,46 +43,22 @@ const App: React.FC = () => {
   const analysisTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const progressIntervalRef = useRef<ReturnType<typeof setInterval> | null>(null);
 
-  // Kiểm tra đăng nhập và API key khi load
   useEffect(() => {
-    // Kiểm tra đăng nhập
-    const user = getLoggedInUser();
-    if (user) {
-      setIsLoggedIn(true);
-      setLoggedInUser(user);
-      setIsTrial(isTrialAccount(user.username));
-    }
-
-    // Kiểm tra có API key nào không (hỗ trợ nhiều key)
-    const hasKey = hasAnyKey();
-    setHasApiKey(hasKey);
-    // KHÔNG tự động mở modal - tránh bị Google Safe Browsing flag là phishing
-    // Người dùng sẽ thấy banner inline hướng dẫn nhập key khi cần
+    return checkDaoVanAuthService.subscribe(setAuthSnap);
   }, []);
 
-  const handleLoginSuccess = (account: VIPAccount) => {
-    setIsLoggedIn(true);
-    setIsTrial(!!account.isTrial);
-    setLoggedInUser({
-      username: account.username,
-      displayName: account.displayName || account.username
-    });
-  };
+  // Kiểm tra API key khi load
+  useEffect(() => {
+    const hasKey = hasAnyKey();
+    setHasApiKey(hasKey);
+  }, []);
 
   const handleLogout = () => {
-    logout();
-    setIsLoggedIn(false);
-    setLoggedInUser(null);
-    setIsTrial(false);
+    void checkDaoVanAuthService.signOut();
   };
 
-  // Khi trial user đăng nhập VIP thành công từ popup inline
   const handleUpgradeFromTrial = () => {
-    const user = getLoggedInUser();
-    if (user) {
-      setLoggedInUser(user);
-      setIsTrial(false);
-    }
+    // Chế độ dùng thử đã tắt
   };
 
   // ═══════════ SESSION PERSISTENCE ═══════════
@@ -223,9 +200,18 @@ const App: React.FC = () => {
     setShowHistory(false);
   };
 
-  // Hiển thị LoginPage nếu chưa đăng nhập
+  if (checkingAuth) {
+    return (
+      <div className="min-h-screen flex flex-col items-center justify-center gap-3 bg-gradient-to-br from-indigo-900 via-purple-900 to-pink-900 text-white">
+        <RefreshCw className="w-8 h-8 animate-spin" />
+        <p className="text-sm font-medium">Đang kiểm tra trạng thái đăng nhập...</p>
+      </div>
+    );
+  }
+
+  // Hiển thị LoginPage nếu chưa đăng nhập hoặc chưa kích hoạt bản quyền
   if (!isLoggedIn) {
-    return <LoginPage onLoginSuccess={handleLoginSuccess} />;
+    return <LoginPage auth={authSnap} />;
   }
 
   return (
@@ -458,6 +444,16 @@ const App: React.FC = () => {
               {getDailyRequestCount()} lượt
             </span>
             <span className={`px-3 py-1 rounded-full text-xs font-bold ${isDark ? 'bg-blue-900 text-blue-300' : 'bg-blue-50 text-blue-700'}`}>v1.4</span>
+
+            {authSnap.displayLabel && (
+              <span
+                className={`hidden lg:inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-xs font-medium max-w-[160px] truncate ${isDark ? 'bg-gray-700 text-gray-200' : 'bg-gray-100 text-gray-700'}`}
+                title={authSnap.displayLabel}
+              >
+                <User size={13} className="shrink-0" />
+                <span className="truncate">{authSnap.displayLabel}</span>
+              </span>
+            )}
 
             {/* Nút Đăng xuất */}
             <button
