@@ -11,7 +11,19 @@ import { saveToHistory, HistoryItem } from './services/historyService';
 import { checkDaoVanAuthService, AuthSnapshot } from './services/checkDaoVanAuthService';
 import { useTheme } from './contexts/ThemeContext';
 import { ShieldCheck, BookOpen, History, Sun, Moon, GitCompare, LogOut, Save, FolderOpen, RefreshCw, User } from 'lucide-react';
-import { hasAnyKey, getSelectedModel, getDailyRequestCount } from './services/apiKeyService';
+import {
+  hasAnyKey,
+  getSelectedModel,
+  getDailyRequestCount,
+  getProvider,
+  apiKeyManager,
+  checkServerProxyAvailable,
+  getServerProxyStatus,
+  subscribeServerProxyStatus,
+  subscribeFallbackNotice,
+  type AiProvider,
+  type ServerProxyStatus,
+} from './services/apiKeyService';
 
 // Session persistence keys
 const SESSION_SAVE_KEY = 'skkn_checker_session';
@@ -31,7 +43,11 @@ const App: React.FC = () => {
   const [showCompare, setShowCompare] = useState(false);
   const [showApiKeyModal, setShowApiKeyModal] = useState(false);
   const [showGuide, setShowGuide] = useState(false);
-  const [hasApiKey, setHasApiKey] = useState(false);
+  const [hasApiKey, setHasApiKey] = useState(() => hasAnyKey());
+  const [aiProvider, setAiProvider] = useState<AiProvider>(() => getProvider());
+  const [keyStats, setKeyStats] = useState(() => apiKeyManager.getKeyStats());
+  const [serverProxy, setServerProxy] = useState<ServerProxyStatus>(() => getServerProxyStatus());
+  const [fallbackNotice, setFallbackNotice] = useState<string | null>(null);
   const [authSnap, setAuthSnap] = useState<AuthSnapshot>(() => checkDaoVanAuthService.getSnapshot());
   const isLoggedIn = authSnap.unlocked;
   const checkingAuth = !authSnap.ready;
@@ -47,11 +63,31 @@ const App: React.FC = () => {
     return checkDaoVanAuthService.subscribe(setAuthSnap);
   }, []);
 
-  // Kiểm tra API key khi load
-  useEffect(() => {
-    const hasKey = hasAnyKey();
-    setHasApiKey(hasKey);
+  const refreshKeySnapshot = useCallback(() => {
+    setAiProvider(getProvider());
+    setKeyStats(apiKeyManager.getKeyStats());
+    setHasApiKey(hasAnyKey());
   }, []);
+
+  // Kiểm tra API key + Server Proxy + lắng nghe xoay vòng key/model realtime
+  useEffect(() => {
+    refreshKeySnapshot();
+    const unsubKeys = apiKeyManager.subscribe(refreshKeySnapshot);
+    const unsubProxy = subscribeServerProxyStatus((proxy) => {
+      setServerProxy(proxy);
+      setHasApiKey(hasAnyKey());
+    });
+    const unsubNotice = subscribeFallbackNotice((notice) => {
+      setFallbackNotice(notice);
+    });
+    void checkServerProxyAvailable();
+
+    return () => {
+      unsubKeys();
+      unsubProxy();
+      unsubNotice();
+    };
+  }, [refreshKeySnapshot]);
 
   const handleLogout = () => {
     void checkDaoVanAuthService.signOut();
@@ -124,8 +160,8 @@ const App: React.FC = () => {
   };
 
   const handleApiKeySave = (_apiKey: string, _model: string, _provider?: string) => {
-    // Refresh trạng thái key sau khi save
-    setHasApiKey(hasAnyKey());
+    // Refresh trạng thái key/pool/provider sau khi save
+    refreshKeySnapshot();
   };
 
   useEffect(() => {
@@ -232,7 +268,10 @@ const App: React.FC = () => {
       {/* API Key Modal */}
       <ApiKeyModal
         isOpen={showApiKeyModal}
-        onClose={() => setShowApiKeyModal(false)}
+        onClose={() => {
+          refreshKeySnapshot();
+          setShowApiKeyModal(false);
+        }}
         onSave={handleApiKeySave}
         isRequired={false}
       />
@@ -439,6 +478,10 @@ const App: React.FC = () => {
             <ApiKeySettingsButton
               onClick={() => setShowApiKeyModal(true)}
               hasKey={hasApiKey}
+              provider={aiProvider}
+              activeKeys={keyStats.active}
+              totalKeys={keyStats.total}
+              serverProxyCount={serverProxy.available ? serverProxy.keyCount : 0}
             />
             <span className={`px-2 py-1 rounded-full text-xs ${isDark ? 'bg-gray-700 text-gray-300' : 'bg-gray-100 text-gray-500'}`} title="Số lần phân tích hôm nay">
               {getDailyRequestCount()} lượt
@@ -470,6 +513,12 @@ const App: React.FC = () => {
 
       {/* Main Content */}
       <main className="flex-grow p-4 md:p-8">
+        {fallbackNotice && (
+          <div className="max-w-3xl mx-auto mb-4 px-4 py-3 rounded-xl bg-amber-50 dark:bg-amber-900/30 border border-amber-300 dark:border-amber-700 text-amber-800 dark:text-amber-200 text-sm font-medium flex items-center gap-2.5 shadow-sm" role="status">
+            <RefreshCw size={16} className="animate-spin shrink-0 text-amber-600 dark:text-amber-400" />
+            <span>{fallbackNotice}</span>
+          </div>
+        )}
         {status === AnalysisStatus.IDLE && (
           <div className="flex flex-col items-center justify-center space-y-8 py-10">
             <div className="text-center max-w-3xl mx-auto mb-8">
@@ -586,7 +635,7 @@ const App: React.FC = () => {
               </p>
               <p className="text-xs text-center text-blue-400 mt-2">
                 Model: <span className="font-semibold">{getSelectedModel()}</span>
-                <span className="text-gray-400 ml-1">(tự động chuyển model dự phòng nếu lỗi)</span>
+                <span className="text-gray-400 ml-1">(tự động xoay vòng API key & chuyển model dự phòng nếu hết hạn mức)</span>
               </p>
             </div>
           </div>
